@@ -2,27 +2,37 @@
 """
 bbq10ctl — BBQ10 (bredhat / lotlab firmware) 键盘配置命令行工具
 
-经厂商本地 server REST API(http://127.0.0.1:5000,纯 http,无需证书/代理/DNS)
-读写键盘。编解码见同目录 bbq10codec.py(设备 keymap+fn <-> 16位码,已字节级验证)。
+通过 USB HID 直接读写键盘,无需厂商本地 server。
+编解码见同目录 bbq10codec.py(设备 keymap+fn <-> 16位码,已字节级验证)。
 
-前置:bredhat 本地 server 在跑(USB 桥)。Apple Silicon 装 Rosetta 后:
-  cd ~/bbq10-bredhat-tool && ./bredhat
-路线图 v0.2:直接走 USB HID,去掉对该 server 的依赖。
+依赖:
+  Python 3
+  hidapi
+
+Linux 下需要当前用户有对应 hidraw 设备的访问权限;
+也可临时用 sudo 运行。
 
 命令:
   list                          列出已连接键盘
-  info [ID]                     设备详情
-  dump [ID]                     打印当前 keymap(复杂键已解码)
-  backup <file> [ID]            备份 keymap+fn+macro 到 JSON
-  restore <file> [ID]           从备份还原
-  getkey L R C [ID]             读单键
-  setkey L R C <KEY> [ID]       写单键(支持复杂键;自动先备份+回读校验)
+  info                          设备详情
+  dump                          打印当前 keymap(复杂键已解码)
+  backup <file>                 备份 keymap+fn+macro 到 JSON
+  restore <file>                从备份还原
+  getkey L R C                  读单键
+  setkey L R C <KEY>            写单键(支持复杂键;自动先备份+回读校验)
   serve [PORT]                  起本地图形编辑器(默认 8770),浏览器打开改键
 
-KEY:键名 A 9 F9 ENTER SPACE -;修饰键 LSHIFT;修饰+键 LShift+3;
-     层操作 MO(2) TG(3) TO(1) DF(0);宏 MACRO0;媒体键 VOLUP MUTE NEXT;
-     或原始 16 位码 0xA2F1(高级动作的兜底)。
-坐标 L=层(0-7) R=行(0-6) C=列(0-4)。复杂键全键盘上限 32 种。
+KEY:
+  键名 A 9 F9 ENTER SPACE -
+  修饰键 LSHIFT;修饰+键 LShift+3
+  层操作 MO(2) TG(3) TO(1) DF(0)
+  宏 MACRO0
+  媒体键 VOLUP MUTE NEXT
+  或原始 16 位码 0xA2F1(高级动作的兜底)。
+
+坐标:
+  L=层(0-7) R=行(0-6) C=列(0-4)。
+  复杂键全键盘上限 32 种。
 """
 import sys, json, base64, os, time
 
