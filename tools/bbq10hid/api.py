@@ -1,8 +1,4 @@
-import hid
 from dataclasses import dataclass
-
-VID = 0x6666
-PID = 0x8888
 
 REPORT_ID = 63
 CMD_GET_INFORMATION = 0x20
@@ -23,11 +19,13 @@ KEYS_PER_ROW   = 5
 ROWS_PER_LAYER = 7
 BYTES_PER_KEY  = 2
 
-def find_device():
-    for d in hid.enumerate(VID, PID):
-        if d.get("usage_page") == 0xFF00:
-            return d
-    raise RuntimeError("BBQ10 configurator interface not found")
+
+def _drain_input(dev, max_reports: int = 16) -> None:
+    for _ in range(max_reports):
+        pending = dev.read(64, 1)
+        if not pending:
+            return
+    raise RuntimeError("HID input queue did not drain")
 
 
 def request(dev, command: int, data: bytes = b"") -> bytes:
@@ -40,9 +38,10 @@ def request(dev, command: int, data: bytes = b"") -> bytes:
     buf[2] = len(data)
     buf[3:3 + len(data)] = data
 
+    _drain_input(dev)
     dev.write(bytes(buf))
 
-    resp = bytes(dev.read(64, timeout=3000))
+    resp = bytes(dev.read(64, 3000))
     if not resp:
         raise TimeoutError("BBQ10 did not respond")
 

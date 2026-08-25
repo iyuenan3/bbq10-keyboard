@@ -1,9 +1,13 @@
 from dataclasses import dataclass
 
-import hid
+try:
+    import hid
+except ImportError as exc:
+    raise RuntimeError(
+        "Direct USB access requires the 'hidapi' Python package"
+    ) from exc
 
 from .api import (
-    find_device,
     request,
     get_info,
     get_keymap,
@@ -17,19 +21,36 @@ from .api import (
     reset
 )
 
+VID = 0x6666
+PID = 0x8888
 
-@dataclass
-class Backup:
-    info: object
-    keymap: bytes
-    fn: bytes
-    macro: bytes
+
+# Prefer the vendor-defined HID interface when the backend exposes
+# usage_page. Some hidapi backends report usage_page as 0, so fall
+# back to USB interface 2 for this device.
+#
+# The official configurator identifies the configuration interface
+# more robustly by looking for an output report with report ID 0x3F.
+def find_device():
+    devices = hid.enumerate(VID, PID)
+    # Some HIDAPI backends expose usage_page.
+    for dev in devices:
+        if dev.get("usage_page") == 0xFF00:
+            return dev
+
+    # Linux/libusb builds may not report usage_page,
+    # but the BBQ10 configurator is USB interface 2.
+    for dev in devices:
+        if dev.get("interface_number") == 2:
+            return dev
+    raise RuntimeError("BBQ10 configurator interface not found")
 
 
 class BBQ10Device:
     def __init__(self, path: bytes | None = None):
         self.path = path
         self.dev = None
+        self.device_id = None
         self.packet_size = 56
 
     def open(self):
@@ -39,8 +60,10 @@ class BBQ10Device:
         if self.path is None:
             target = find_device()
             self.path = target["path"]
+            self.device_id = target.get("serial_number")
 
-        self.dev = hid.Device(path=self.path)
+        self.dev = hid.device()
+        self.dev.open_path(self.path)
 
         info = self.get_info()
 
@@ -97,14 +120,6 @@ class BBQ10Device:
     def set_macro(self, data: bytes) -> None:
         self._require_open()
         set_macro(self.dev, data, self.packet_size)
-    
-    def backup(self) -> Backup:
-        return Backup(
-            info=self.get_info(),
-            keymap=self.get_keymap(),
-            fn=self.get_fn(),
-            macro=self.get_macro(),
-        )
     
     def discard(self) -> None:
         self._require_open()

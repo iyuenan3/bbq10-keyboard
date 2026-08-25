@@ -24,56 +24,49 @@ KEY:键名 A 9 F9 ENTER SPACE -;修饰键 LSHIFT;修饰+键 LShift+3;
      或原始 16 位码 0xA2F1(高级动作的兜底)。
 坐标 L=层(0-7) R=行(0-6) C=列(0-4)。复杂键全键盘上限 32 种。
 """
-import sys, json, base64, http.client, os, time
+import sys, json, base64, os, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bbq10codec as cdc
 
+from bbq10hid import BBQ10Device
+
 HOST, PORT = "127.0.0.1", 5000
 
 
-def _req(method, path, body=None):
-    try:
-        c = http.client.HTTPConnection(HOST, PORT, timeout=8)
-        headers = {}
-        if body is not None:
-            body = json.dumps(body); headers["Content-Type"] = "application/json"
-        c.request(method, path, body=body, headers=headers)
-        r = c.getresponse(); data = r.read().decode("utf-8", "replace"); c.close()
-        if r.status >= 400:
-            sys.exit(f"HTTP {r.status} {method} {path}\n{data[:200]}")
-        return json.loads(data) if data.strip() else None
-    except (ConnectionError, OSError) as e:
-        sys.exit(f"连不上 {HOST}:{PORT} — bredhat 本地 server 没在跑?先启动它。({e})")
+def get_keymap(dev):       return bytearray(dev.get_keymap())
+def get_fn(dev):           return bytearray(dev.get_fn())
+def get_macro(dev):        return bytearray(dev.get_macro())
+def set_keymap(dev, data): dev.set_keymap(bytes(data))
+def set_fn(dev, data):     dev.set_fn(bytes(data))
+def set_macro(dev, data):  dev.set_macro(bytes(data))
 
 
-def devices():        return _req("GET", "/api/device") or []
-def get_keymap(i):    return bytearray(base64.b64decode(_req("GET", f"/api/device/{i}/keymap")))
-def get_fn(i):        return bytearray(base64.b64decode(_req("GET", f"/api/device/{i}/fn")))
-def get_macro(i):     return _req("GET", f"/api/device/{i}/macro")            # base64 str
-def set_keymap(i, r): return _req("POST", f"/api/device/{i}/keymap", base64.b64encode(bytes(r)).decode())
-def set_fn(i, r):     return _req("POST", f"/api/device/{i}/fn", base64.b64encode(bytes(r)).decode())
-def set_macro(i, b64): return _req("POST", f"/api/device/{i}/macro", b64)
-
-
-def pick_id(args, n=0):
-    if len(args) > n: return args[n]
-    d = devices()
-    if not d: sys.exit("没找到键盘(server 在跑吗?USB 连着吗?)")
-    return d[0]["id"]
-
-
-def set_one(i, L, R, C, code):
+def set_one(dev, L, R, C, code):
     """写单格(自动去重建 fn,keymap+fn 两段同步,回读校验)。返回 ok。"""
-    grid = cdc.expand(get_keymap(i), get_fn(i))
+    grid = cdc.expand(get_keymap(dev), get_fn(dev))
     grid[L][R][C] = code
     km2, fn2 = cdc.build(grid)                    # 可能因 >32 复杂键 raise ValueError
-    set_keymap(i, km2); set_fn(i, fn2)
-    return cdc.expand(get_keymap(i), get_fn(i))[L][R][C] == code
+    set_keymap(dev, km2); set_fn(dev, fn2)
+    return cdc.expand(get_keymap(dev), get_fn(dev))[L][R][C] == code
 
 
-def grid_payload(i):
-    grid = cdc.expand(get_keymap(i), get_fn(i))
+def device_info_dict(dev):
+    info = dev.get_info()
+    return {
+        "id": dev.device_id,
+        "vid": info.config_vid,
+        "pid": info.config_pid,
+        "hwVer": info.hw_version,
+        "protocol": info.protocol,
+        "firmwareVer": info.firmware,
+        "buildDate": info.build_date,
+        "funcTable": info.func_table,
+    }
+
+
+def grid_payload(dev):
+    grid = cdc.expand(get_keymap(dev), get_fn(dev))
     def cell(L, R, C):
         c = grid[L][R][C]
         return {"code": c, "label": cdc.decode_code(c), "cplx": c > 0xFF}
@@ -81,7 +74,7 @@ def grid_payload(i):
     base = [[cdc.decode_code(grid[0][R][C]) for C in range(cdc.NCOLS)] for R in range(cdc.NROWS)]
     fnused = len({grid[L][R][C] for L in range(cdc.NLAYERS) for R in range(cdc.NROWS)
                   for C in range(cdc.NCOLS) if grid[L][R][C] > 0xFF})
-    return {"device": _req("GET", f"/api/device/{i}"), "layers": layers, "base": base,
+    return {"device": device_info_dict(dev), "layers": layers, "base": base,
             "fnUsed": fnused, "fnCap": cdc.FN_CAP, "nlayers": cdc.NLAYERS,
             "nrows": cdc.NROWS, "ncols": cdc.NCOLS}
 
@@ -93,21 +86,20 @@ def catalog():
             "nlayers": cdc.NLAYERS}
 
 
-def cmd_list(_):
-    d = devices()
-    if not d: print("(无设备)"); return
-    for x in d:
-        bd = time.strftime("%Y-%m-%d", time.localtime(x.get("buildDate", 0)))
-        print(f'{x["id"]}  VID=0x{x["vid"]:04d} PID=0x{x["pid"]:04d} '
-              f'hwVer={x["hwVer"]} fw={x.get("firmwareVer")} 固件日期={bd}')
+def cmd_list(dev, _):
+    if not dev: print("(无设备)"); return
+    info = dev.get_info()
+    bd = time.strftime("%Y-%m-%d", time.localtime(info.build_date))
+    print(f'VID=0x{info.config_vid} PID=0x{info.config_pid} '
+            f'hwVer={info.hw_version} fw={info.firmware} 固件日期={bd}')
 
 
-def cmd_info(a):
-    print(json.dumps(_req("GET", f"/api/device/{pick_id(a)}"), ensure_ascii=False, indent=2))
+def cmd_info(dev, a):
+    print(json.dumps(device_info_dict(dev), ensure_ascii=False, indent=2,))
 
 
-def cmd_dump(a):
-    i = pick_id(a); grid = cdc.expand(get_keymap(i), get_fn(i))
+def cmd_dump(dev, a):
+    grid = cdc.expand(get_keymap(dev), get_fn(dev))
     for L in range(cdc.NLAYERS):
         cells = [grid[L][R][C] for R in range(cdc.NROWS) for C in range(cdc.NCOLS)]
         if set(cells) <= {0, 1}: continue
@@ -116,51 +108,57 @@ def cmd_dump(a):
             print("  " + " | ".join(f"{cdc.decode_code(grid[L][R][C]):>11}" for C in range(cdc.NCOLS)))
 
 
-def _backup_obj(i):
-    return {"_tool": "bbq10ctl", "_ts": int(time.time()), "device": _req("GET", f"/api/device/{i}"),
-            "keymap_b64": base64.b64encode(bytes(get_keymap(i))).decode(),
-            "fn_b64": base64.b64encode(bytes(get_fn(i))).decode(),
-            "macro_b64": get_macro(i)}
+def _backup_obj(dev):
+    info = dev.get_info()
+    return {
+        "device": device_info_dict(dev),
+        "keymap_b64": base64.b64encode(bytes(get_keymap(dev))).decode(),
+        "fn_b64": base64.b64encode(bytes(get_fn(dev))).decode(),
+        "macro_b64": base64.b64encode(bytes(get_macro(dev))).decode(),
+    }
 
 
-def cmd_backup(a):
-    if not a: sys.exit("用法: backup <file> [ID]")
-    f = a[0]; i = pick_id(a, 1)
-    json.dump(_backup_obj(i), open(f, "w"), ensure_ascii=False, indent=2)
-    print(f"已备份 keymap+fn+macro 到 {f}")
+def cmd_backup(dev, a):
+    if len(a) != 1: die("用法: backup <file>")
+    obj = _backup_obj(dev)
+    with open(a[0], "w") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    print(f"已备份 keymap+fn+macro 到 {a[0]}")
 
 
-def cmd_restore(a):
-    if not a: sys.exit("用法: restore <file> [ID]")
-    obj = json.load(open(a[0])); i = pick_id(a, 1)
-    set_keymap(i, base64.b64decode(obj["keymap_b64"]))
-    if obj.get("fn_b64"): set_fn(i, base64.b64decode(obj["fn_b64"]))
-    if obj.get("macro_b64"): set_macro(i, obj["macro_b64"])
-    print(f"已从 {a[0]} 还原 keymap+fn+macro 到设备 {i}")
+def cmd_restore(dev, a):
+    if len(a) != 1: die("用法: restore <file>")
+    obj = json.load(open(a[0]));
+    set_keymap(dev, base64.b64decode(obj["keymap_b64"]))
+    if obj.get("fn_b64"): set_fn(dev, base64.b64decode(obj["fn_b64"]))
+    if obj.get("macro_b64"): set_macro(dev, base64.b64decode(obj["macro_b64"]))
+    info = dev.get_info()
+    print(f"已从 {a[0]} 还原 keymap+fn+macro 到设备 {info.config_vid}-{info.config_pid}")
 
 
-def cmd_getkey(a):
-    if len(a) < 3: sys.exit("用法: getkey L R C [ID]")
-    L, R, C = int(a[0]), int(a[1]), int(a[2]); i = pick_id(a, 3)
-    code = cdc.expand(get_keymap(i), get_fn(i))[L][R][C]
+def cmd_getkey(dev, a):
+    if len(a) < 3: sys.exit("用法: getkey L R C")
+    L, R, C = int(a[0]), int(a[1]), int(a[2]);
+    code = cdc.expand(get_keymap(dev), get_fn(dev))[L][R][C]
     print(f"层{L} 行{R} 列{C} = 0x{code:04X} ({cdc.decode_code(code)})")
 
 
-def cmd_setkey(a):
-    if len(a) < 4: sys.exit("用法: setkey L R C <KEY> [ID]")
-    L, R, C = int(a[0]), int(a[1]), int(a[2]); code = cdc.parse(a[3]); i = pick_id(a, 4)
+def cmd_setkey(dev, a):
+    if len(a) < 4: sys.exit("用法: setkey L R C <KEY>")
+    L, R, C = int(a[0]), int(a[1]), int(a[2]); code = cdc.parse(a[3]);
     # 自动安全备份
     bdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backups")
     os.makedirs(bdir, exist_ok=True)
-    bf = os.path.join(bdir, f"auto-{i}-{int(time.time())}.json")
-    cmd_backup([bf, i])
-    old = cdc.expand(get_keymap(i), get_fn(i))[L][R][C]
-    if not set_one(i, L, R, C, code):
+    info = dev.get_info()
+    bf = os.path.join(bdir, f"auto-{info.config_vid}-{info.config_pid}-{int(time.time())}.json")
+    cmd_backup(dev, [bf])
+    old = cdc.expand(get_keymap(dev), get_fn(dev))[L][R][C]
+    if not set_one(dev, L, R, C, code):
         sys.exit("写入校验失败!请用 restore 还原备份")
     print(f"层{L} 行{R} 列{C}: {cdc.decode_code(old)} -> {cdc.decode_code(code)}  ✓ (备份 {bf})")
 
 
-def cmd_serve(a):
+def cmd_serve(dev, a):
     port = int(a[0]) if a and a[0].isdigit() else 8770
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import urlparse, parse_qs
@@ -183,10 +181,10 @@ def cmd_serve(a):
             try:
                 if p.path == "/":
                     self._send(open(editor_path, encoding="utf-8").read(), "text/html; charset=utf-8")
-                elif p.path == "/api/devices": self._send(devices())
+                elif p.path == "/api/devices": self._send([device_info_dict(dev)])
                 elif p.path == "/api/catalog": self._send(catalog())
-                elif p.path == "/api/grid": self._send(grid_payload(q["id"][0]))
-                elif p.path == "/api/backup": self._send(_backup_obj(q["id"][0]))
+                elif p.path == "/api/grid": self._send(grid_payload(dev))
+                elif p.path == "/api/backup": self._send(_backup_obj(dev))
                 else: self._send({"error": "not found"}, code=404)
             except Exception as e:
                 self._send({"error": str(e)}, code=500)
@@ -196,13 +194,13 @@ def cmd_serve(a):
                 d = self._body()
                 if p.path == "/api/setkey":
                     code = cdc.parse(d["key"])
-                    ok = set_one(d["id"], int(d["L"]), int(d["R"]), int(d["C"]), code)
+                    ok = set_one(dev, int(d["L"]), int(d["R"]), int(d["C"]), code)
                     self._send({"ok": ok, "code": code, "label": cdc.decode_code(code)})
                 elif p.path == "/api/restore":
-                    o = d["data"]; i = d["id"]
-                    set_keymap(i, base64.b64decode(o["keymap_b64"]))
-                    if o.get("fn_b64"): set_fn(i, base64.b64decode(o["fn_b64"]))
-                    if o.get("macro_b64"): set_macro(i, o["macro_b64"])
+                    o = d["data"]
+                    set_keymap(dev, base64.b64decode(o["keymap_b64"]))
+                    if o.get("fn_b64"): set_fn(dev, base64.b64decode(o["fn_b64"]))
+                    if o.get("macro_b64"): set_macro(dev, o["macro_b64"])
                     self._send({"ok": True})
                 else: self._send({"error": "not found"}, code=404)
             except Exception as e:
@@ -221,7 +219,10 @@ CMDS = {"list": cmd_list, "info": cmd_info, "dump": cmd_dump, "backup": cmd_back
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in CMDS:
         print(__doc__); print("命令:", " ".join(CMDS)); sys.exit(0 if len(sys.argv) < 2 else 1)
-    CMDS[sys.argv[1]](sys.argv[2:])
+    cmd = sys.argv[1]
+    args = sys.argv[2:]
+    with BBQ10Device() as dev:
+        CMDS[cmd](dev, args)
 
 
 if __name__ == "__main__":
